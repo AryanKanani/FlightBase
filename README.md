@@ -146,7 +146,7 @@ Create the `flightbase_test` database first. The tests wipe the database they us
 ## Deploy to Vercel
 
 1. Import this repository in Vercel. FastAPI is detected without extra settings.
-2. Add a Neon Postgres database from the Storage tab. It sets `DATABASE_URL`.
+2. Add a Neon Postgres database from the Storage tab. It sets `DATABASE_URL`. Pick Singapore, or change `regions` in `vercel.json` to match, so the app runs next to its data.
 3. Add `AUTO_SETUP` with the value `1`, then deploy again.
 
 ## Limits
