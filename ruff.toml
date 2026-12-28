@@ -1,0 +1,8 @@
+line-length = 120
+
+[lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E501"] # SQL reads better on one line
+
+[lint.per-file-ignores]
+"alembic/versions/0001_create_initial_tables.py" = ["I"]

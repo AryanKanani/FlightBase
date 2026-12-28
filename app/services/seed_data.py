@@ -1,12 +1,23 @@
+"""Sample airlines, routes, departures and bookings.
+
+Safe to run again and again: it only adds what is missing, so the demo always has flights for the
+next few days. Old departures are removed together with the passengers who were on them.
+"""
+
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
-from decimal import Decimal
 import random
+from datetime import datetime, time, timedelta
+from decimal import Decimal
+from itertools import permutations
+from math import asin, cos, radians, sin, sqrt
 
 from faker import Faker
+from sqlalchemy import insert, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from app.core.clock import local_now
 from app.models import (
     Aircraft,
     Airline,
@@ -16,412 +27,264 @@ from app.models import (
     Fare,
     Flight,
     Passenger,
-    Payment,
     Schedule,
     ScheduleCrew,
     Seat,
     SeatClass,
     Ticket,
 )
+from app.services.bookings import REFERENCE_ALPHABET
 
+DAYS_AHEAD = 10
+DAYS_KEPT = 2
+SAMPLE_EMAIL_DOMAIN = "sample.flightbase.example"
 
-fake = Faker()
-Faker.seed(42)
-random.seed(42)
+AIRLINES = [
+    ("SkyJet Airways", "SJ", "A320", "Airbus", 180),
+    ("Nimbus Air", "NB", "B737", "Boeing", 160),
+    ("AeroVista", "AV", "A321", "Airbus", 200),
+    ("BlueHarbor Airlines", "BH", "A319", "Airbus", 150),
+    ("Orbit Air", "OA", "E175", "Embraer", 76),
+]
+
+# Name, city, code, latitude, longitude. The position sets flight time and price.
+AIRPORTS = [
+    ("Indira Gandhi International Airport", "Delhi", "DEL", 28.56, 77.10),
+    ("Chhatrapati Shivaji Maharaj International Airport", "Mumbai", "BOM", 19.09, 72.87),
+    ("Kempegowda International Airport", "Bengaluru", "BLR", 13.20, 77.71),
+    ("Rajiv Gandhi International Airport", "Hyderabad", "HYD", 17.24, 78.43),
+    ("Chennai International Airport", "Chennai", "MAA", 12.99, 80.17),
+    ("Netaji Subhas Chandra Bose International Airport", "Kolkata", "CCU", 22.65, 88.45),
+    ("Sardar Vallabhbhai Patel International Airport", "Ahmedabad", "AMD", 23.07, 72.63),
+    ("Goa International Airport", "Goa", "GOI", 15.38, 73.83),
+    ("Pune Airport", "Pune", "PNQ", 18.58, 73.92),
+    ("Jaipur International Airport", "Jaipur", "JAI", 26.82, 75.81),
+]
+POSITIONS = {code: (latitude, longitude) for _, _, code, latitude, longitude in AIRPORTS}
+
+SEAT_CLASSES = [
+    ("Economy", "Standard cabin seating", Decimal("1")),
+    ("Business", "Business cabin seating", Decimal("2.4")),
+    ("First", "Premium first-class seating", Decimal("4")),
+]
+PRICE_MULTIPLIER = {name: multiplier for name, _, multiplier in SEAT_CLASSES}
 
 
 def seed_database(db: Session) -> None:
-    if db.query(Airline).first():
-        _ensure_demo_routes_and_schedules(db)
-        db.commit()
-        return
-
-    airlines = _create_airlines(db)
-    airports = _create_airports(db)
-    seat_classes = _create_seat_classes(db)
-    aircraft = _create_aircraft(db, airlines)
-    flights = _create_flights(db, airlines, airports)
-    schedules = _create_schedules(db, flights, aircraft)
-    seats = _create_seats(db, aircraft, seat_classes)
-    fares = _create_fares(db, flights, seat_classes)
-    crew_members = _create_crew(db)
-    _assign_crew_to_schedules(db, schedules, crew_members)
-    passengers = _create_passengers(db)
-    _create_bookings_tickets_and_payments(db, passengers, schedules, seats, fares)
-    _ensure_demo_routes_and_schedules(db)
+    if db.query(Airline).first() is None:
+        _create_reference_data(db)
+    _add_missing_routes(db)
+    _remove_old_departures(db)
+    _add_sample_bookings(db, _add_missing_departures(db))
     db.commit()
 
 
-def _create_airlines(db: Session) -> list[Airline]:
-    airline_data = [
-        ("SkyJet Airways", "SJ"),
-        ("Nimbus Air", "NB"),
-        ("AeroVista", "AV"),
-        ("BlueHarbor Airlines", "BH"),
-        ("Orbit Air", "OA"),
-    ]
-    airlines = [Airline(name=name, iata_code=code) for name, code in airline_data]
-    db.add_all(airlines)
+def _distance_km(source: str, destination: str) -> float:
+    lat1, lon1, lat2, lon2 = map(radians, (*POSITIONS[source], *POSITIONS[destination]))
+    h = sin((lat2 - lat1) / 2) ** 2 + cos(lat1) * cos(lat2) * sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6371 * asin(sqrt(h))
+
+
+def _flight_time(source: str, destination: str) -> timedelta:
+    minutes = 35 + _distance_km(source, destination) / 750 * 60
+    return timedelta(minutes=5 * round(minutes / 5))
+
+
+def _price(source: str, destination: str, seat_class: str) -> Decimal:
+    economy = Decimal(round((2200 + 2.6 * _distance_km(source, destination)) / 50) * 50)
+    return economy * PRICE_MULTIPLIER[seat_class]
+
+
+def _create_reference_data(db: Session) -> None:
+    fake = Faker("en_IN")
+    fake.seed_instance(42)
+
+    airlines = [Airline(name=name, iata_code=code) for name, code, *_ in AIRLINES]
+    classes = [SeatClass(class_name=name, description=description) for name, description, _ in SEAT_CLASSES]
+    db.add_all(airlines + classes)
+    db.add_all(Airport(name=n, city=c, country="India", iata_code=code) for n, c, code, *_ in AIRPORTS)
     db.flush()
-    return airlines
 
-
-def _create_airports(db: Session) -> list[Airport]:
-    airport_data = [
-        ("Indira Gandhi International Airport", "Delhi", "India", "DEL"),
-        ("Chhatrapati Shivaji Maharaj International Airport", "Mumbai", "India", "BOM"),
-        ("Kempegowda International Airport", "Bengaluru", "India", "BLR"),
-        ("Rajiv Gandhi International Airport", "Hyderabad", "India", "HYD"),
-        ("Chennai International Airport", "Chennai", "India", "MAA"),
-        ("Netaji Subhas Chandra Bose International Airport", "Kolkata", "India", "CCU"),
-        ("Sardar Vallabhbhai Patel International Airport", "Ahmedabad", "India", "AMD"),
-        ("Goa International Airport", "Goa", "India", "GOI"),
-        ("Pune Airport", "Pune", "India", "PNQ"),
-        ("Jaipur International Airport", "Jaipur", "India", "JAI"),
-    ]
-    airports = [
-        Airport(name=name, city=city, country=country, iata_code=code)
-        for name, city, country, code in airport_data
-    ]
-    db.add_all(airports)
-    db.flush()
-    return airports
-
-
-def _create_seat_classes(db: Session) -> list[SeatClass]:
-    seat_classes = [
-        SeatClass(class_name="Economy", description="Standard cabin seating"),
-        SeatClass(class_name="Business", description="Business cabin seating"),
-        SeatClass(class_name="First", description="Premium first-class seating"),
-    ]
-    db.add_all(seat_classes)
-    db.flush()
-    return seat_classes
-
-
-def _create_aircraft(db: Session, airlines: list[Airline]) -> list[Aircraft]:
-    aircraft = []
-    aircraft_specs = [
-        ("A320", "Airbus", 180),
-        ("B737", "Boeing", 160),
-        ("A321", "Airbus", 200),
-        ("A319", "Airbus", 150),
-        ("E175", "Embraer", 76),
-    ]
-    for index, airline in enumerate(airlines):
-        spec = aircraft_specs[index % len(aircraft_specs)]
-        aircraft.append(
-            Aircraft(
-                airline_id=airline.airline_id,
-                model=spec[0],
-                manufacturer=spec[1],
-                total_seats=spec[2],
-            )
+    economy, business, first = (seat_class.class_id for seat_class in classes)
+    for airline, (_, _, model, manufacturer, total_seats) in zip(airlines, AIRLINES):
+        aircraft = Aircraft(
+            airline_id=airline.airline_id, model=model, manufacturer=manufacturer, total_seats=total_seats
         )
-    db.add_all(aircraft)
-    db.flush()
-    return aircraft
-
-
-def _create_flights(db: Session, airlines: list[Airline], airports: list[Airport]) -> list[Flight]:
-    flight_specs = [
-        (airlines[0], "SJ101", airports[0], airports[1]),
-        (airlines[0], "SJ202", airports[1], airports[2]),
-        (airlines[1], "NB303", airports[2], airports[3]),
-        (airlines[1], "NB404", airports[3], airports[4]),
-        (airlines[2], "AV505", airports[4], airports[0]),
-        (airlines[2], "AV606", airports[5], airports[6]),
-        (airlines[3], "BH707", airports[6], airports[7]),
-        (airlines[3], "BH808", airports[7], airports[8]),
-        (airlines[4], "OA909", airports[8], airports[9]),
-        (airlines[4], "OA010", airports[9], airports[0]),
-        (airlines[0], "SJ111", airports[2], airports[5]),
-        (airlines[1], "NB212", airports[4], airports[7]),
-    ]
-    flights = [
-        Flight(
-            airline_id=airline.airline_id,
-            flight_number=flight_number,
-            origin_airport_id=origin.airport_id,
-            destination_airport_id=destination.airport_id,
+        db.add(aircraft)
+        db.flush()
+        db.execute(
+            insert(Seat),
+            [
+                {
+                    "aircraft_id": aircraft.aircraft_id,
+                    "seat_number": f"{index // 6 + 1}{'ABCDEF'[index % 6]}",
+                    "class_id": first if index < 12 else business if index < 24 else economy,
+                }
+                for index in range(total_seats)
+            ],
         )
-        for airline, flight_number, origin, destination in flight_specs
-    ]
-    db.add_all(flights)
-    db.flush()
-    return flights
 
-
-def _create_schedules(
-    db: Session, flights: list[Flight], aircraft: list[Aircraft]
-) -> list[Schedule]:
-    base_departure = datetime.now().replace(hour=6, minute=0, second=0, microsecond=0)
-    schedules: list[Schedule] = []
-
-    for index, flight in enumerate(flights):
-        departure_time = base_departure + timedelta(days=index, hours=index)
-        arrival_time = departure_time + timedelta(hours=2)
-        schedule = Schedule(
-            flight_id=flight.flight_id,
-            aircraft_id=aircraft[index % len(aircraft)].aircraft_id,
-            departure_time=departure_time,
-            arrival_time=arrival_time,
-            status="Scheduled",
-        )
-        schedules.append(schedule)
-
-    db.add_all(schedules)
-    db.flush()
-    return schedules
-
-
-def _create_seats(
-    db: Session, aircraft_list: list[Aircraft], seat_classes: list[SeatClass]
-) -> list[Seat]:
-    seats: list[Seat] = []
-
-    for aircraft in aircraft_list:
-        seats_created_for_aircraft = 0
-        for row in range(1, 100):
-            for seat_letter in ["A", "B", "C", "D", "E", "F"]:
-                if seats_created_for_aircraft >= aircraft.total_seats:
-                    break
-                if row <= 2:
-                    class_id = seat_classes[2].class_id
-                elif row <= 4:
-                    class_id = seat_classes[1].class_id
-                else:
-                    class_id = seat_classes[0].class_id
-
-                seats.append(
-                    Seat(
-                        aircraft_id=aircraft.aircraft_id,
-                        seat_number=f"{row}{seat_letter}",
-                        class_id=class_id,
-                    )
-                )
-                seats_created_for_aircraft += 1
-            if seats_created_for_aircraft >= aircraft.total_seats:
-                break
-
-    db.add_all(seats)
-    db.flush()
-    return seats
-
-
-def _create_fares(db: Session, flights: list[Flight], seat_classes: list[SeatClass]) -> list[Fare]:
-    fares: list[Fare] = []
-    class_prices = {
-        "Economy": Decimal("4500.00"),
-        "Business": Decimal("9000.00"),
-        "First": Decimal("15000.00"),
-    }
-
-    for flight in flights:
-        for seat_class in seat_classes:
-            fares.append(
-                Fare(
-                    flight_id=flight.flight_id,
-                    class_id=seat_class.class_id,
-                    price=class_prices[seat_class.class_name] + Decimal(random.randint(0, 1500)),
-                )
-            )
-
-    db.add_all(fares)
-    db.flush()
-    return fares
-
-
-def _create_crew(db: Session) -> list[Crew]:
-    roles = ["Pilot", "Co-Pilot", "Cabin Crew", "Cabin Crew", "Cabin Crew"]
-    crew_members = [
-        Crew(
-            name=fake.name(),
-            role=role,
-            contact=fake.phone_number(),
-        )
-        for role in roles * 3
-    ]
-    db.add_all(crew_members)
-    db.flush()
-    return crew_members
-
-
-def _assign_crew_to_schedules(
-    db: Session, schedules: list[Schedule], crew_members: list[Crew]
-) -> None:
-    assignments: list[ScheduleCrew] = []
-    crew_per_schedule = 3
-
-    for index, schedule in enumerate(schedules):
-        start = index * crew_per_schedule
-        selected_crew = crew_members[start : start + crew_per_schedule]
-        for crew in selected_crew:
-            assignments.append(ScheduleCrew(schedule_id=schedule.schedule_id, crew_id=crew.crew_id))
-
-    db.add_all(assignments)
-    db.flush()
-
-
-def _create_passengers(db: Session) -> list[Passenger]:
-    passengers = [
+    roles = ["Pilot", "Co-Pilot", "Cabin Crew", "Cabin Crew"]
+    db.add_all(Crew(name=fake.name(), role=role, contact=fake.phone_number()) for role in roles * 10)
+    db.add_all(
         Passenger(
             name=fake.name(),
-            email=fake.unique.email(),
+            email=f"passenger{number}@{SAMPLE_EMAIL_DOMAIN}",
             phone=fake.phone_number(),
-            passport_no=fake.unique.bothify(text="??######"),
+            passport_no=f"X{number:07d}",
         )
-        for _ in range(40)
-    ]
-    db.add_all(passengers)
-    db.flush()
-    return passengers
-
-
-def _create_bookings_tickets_and_payments(
-    db: Session,
-    passengers: list[Passenger],
-    schedules: list[Schedule],
-    seats: list[Seat],
-    fares: list[Fare],
-) -> None:
-    available_seats = seats[:]
-
-    for passenger in passengers:
-        schedule = random.choice(schedules)
-        matching_fares = [fare for fare in fares if fare.flight_id == schedule.flight_id]
-        chosen_fare = random.choice(matching_fares)
-        matching_seat = next(
-            seat
-            for seat in available_seats
-            if seat.aircraft_id == schedule.aircraft_id and seat.class_id == chosen_fare.class_id
-        )
-        available_seats.remove(matching_seat)
-
-        booking = Booking(
-            passenger_id=passenger.passenger_id,
-            booking_date=date.today(),
-            status="Confirmed",
-            total_price=chosen_fare.price,
-        )
-        db.add(booking)
-        db.flush()
-
-        ticket = Ticket(
-            booking_id=booking.booking_id,
-            schedule_id=schedule.schedule_id,
-            seat_id=matching_seat.seat_id,
-            fare_id=chosen_fare.fare_id,
-            sequence_number=1,
-            layover_minutes=0,
-            price=chosen_fare.price,
-            issue_date=date.today(),
-        )
-        db.add(ticket)
-
-        payment = Payment(
-            booking_id=booking.booking_id,
-            amount=chosen_fare.price,
-            method=random.choice(["Card", "UPI", "Net Banking"]),
-            payment_date=date.today(),
-        )
-        db.add(payment)
-
+        for number in range(1, 301)
+    )
     db.flush()
 
 
-def _ensure_demo_routes_and_schedules(db: Session) -> None:
-    target_schedule_count = 140
-    if db.query(Schedule).count() >= target_schedule_count:
-        return
-
+def _add_missing_routes(db: Session) -> None:
     airlines = db.query(Airline).order_by(Airline.airline_id).all()
-    airports = db.query(Airport).order_by(Airport.airport_id).all()
-    aircraft_list = db.query(Aircraft).order_by(Aircraft.aircraft_id).all()
-    seat_classes = db.query(SeatClass).order_by(SeatClass.class_id).all()
+    airports = [a for a in db.query(Airport).order_by(Airport.airport_id) if a.iata_code in POSITIONS]
+    classes = [c for c in db.query(SeatClass).order_by(SeatClass.class_id) if c.class_name in PRICE_MULTIPLIER]
+    existing = set(db.scalars(select(Flight.flight_number)))
 
-    if not airlines or len(airports) < 2 or not aircraft_list or not seat_classes:
-        return
-
-    class_prices = {
-        "Economy": Decimal("4500.00"),
-        "Business": Decimal("9000.00"),
-        "First": Decimal("15000.00"),
-    }
-    base_departure = datetime.now().replace(hour=6, minute=0, second=0, microsecond=0)
-    route_number = 600
-
-    for origin in airports:
-        for destination in airports:
-            if origin.airport_id == destination.airport_id:
+    # Two airlines fly every route.
+    for index, (origin, destination) in enumerate(permutations(airports, 2)):
+        for turn in range(2):
+            airline = airlines[(index + 2 * turn) % len(airlines)]
+            flight_number = f"{airline.iata_code}{100 + 2 * index + turn}"
+            if flight_number in existing:
                 continue
-
-            flight_number = f"FB{route_number}"
-            route_number += 1
-
-            flight = (
-                db.query(Flight)
-                .filter(Flight.flight_number == flight_number)
-                .first()
-            )
-            if flight is None:
-                airline = airlines[(route_number - 601) % len(airlines)]
-                flight = Flight(
+            db.add(
+                Flight(
                     airline_id=airline.airline_id,
                     flight_number=flight_number,
                     origin_airport_id=origin.airport_id,
                     destination_airport_id=destination.airport_id,
-                )
-                db.add(flight)
-                db.flush()
-
-            for seat_class in seat_classes:
-                existing_fare = (
-                    db.query(Fare)
-                    .filter(
-                        Fare.flight_id == flight.flight_id,
-                        Fare.class_id == seat_class.class_id,
-                    )
-                    .first()
-                )
-                if existing_fare is None:
-                    base_price = class_prices.get(seat_class.class_name, Decimal("5000.00"))
-                    db.add(
+                    fares=[
                         Fare(
-                            flight_id=flight.flight_id,
-                            class_id=seat_class.class_id,
-                            price=base_price + Decimal(random.randint(0, 2500)),
+                            class_id=c.class_id,
+                            price=_price(origin.iata_code, destination.iata_code, c.class_name) + 150 * turn,
                         )
-                    )
-
-            for day_offset in range(7):
-                if db.query(Schedule).count() >= target_schedule_count:
-                    break
-
-                aircraft = aircraft_list[(flight.flight_id + day_offset) % len(aircraft_list)]
-                departure_time = base_departure + timedelta(days=day_offset, hours=day_offset % 6)
-                existing_schedule = (
-                    db.query(Schedule)
-                    .filter(
-                        Schedule.flight_id == flight.flight_id,
-                        Schedule.departure_time == departure_time,
-                    )
-                    .first()
+                        for c in classes
+                    ],
                 )
-                if existing_schedule is None:
-                    db.add(
-                        Schedule(
-                            flight_id=flight.flight_id,
-                            aircraft_id=aircraft.aircraft_id,
-                            departure_time=departure_time,
-                            arrival_time=departure_time + timedelta(hours=2),
-                            status="Scheduled",
-                        )
-                    )
-
-            if db.query(Schedule).count() >= target_schedule_count:
-                break
-        if db.query(Schedule).count() >= target_schedule_count:
-            break
-
+            )
     db.flush()
+
+
+def _remove_old_departures(db: Session) -> None:
+    cutoff = {"cutoff": local_now() - timedelta(days=DAYS_KEPT)}
+    old = "SELECT schedule_id FROM schedule WHERE departure_time < :cutoff"
+    old_bookings = list(
+        db.scalars(text(f"SELECT DISTINCT booking_id FROM ticket WHERE schedule_id IN ({old})"), cutoff)
+    )
+    db.execute(text(f"DELETE FROM ticket WHERE schedule_id IN ({old})"), cutoff)
+    db.execute(text("DELETE FROM booking WHERE booking_id = ANY(:ids)"), {"ids": old_bookings})
+    db.execute(text(f"DELETE FROM schedule_crew WHERE schedule_id IN ({old})"), cutoff)
+    db.execute(text("DELETE FROM schedule WHERE departure_time < :cutoff"), cutoff)
+    # People who tried the demo are forgotten once their flight is gone.
+    db.execute(
+        text(
+            "DELETE FROM passenger p WHERE p.email NOT LIKE :sample "
+            "AND NOT EXISTS (SELECT 1 FROM booking b WHERE b.passenger_id = p.passenger_id)"
+        ),
+        {"sample": f"%@{SAMPLE_EMAIL_DOMAIN}"},
+    )
+
+
+def _add_missing_departures(db: Session) -> list:
+    """Every flight leaves once a day, always at the same time. Returns the new departures."""
+    now = local_now()
+    aircraft_by_airline = {a.airline_id: a.aircraft_id for a in db.query(Aircraft)}
+    codes = {airport.airport_id: airport.iata_code for airport in db.query(Airport)}
+
+    rows = []
+    for flight in db.query(Flight).order_by(Flight.flight_id):
+        source, destination = codes[flight.origin_airport_id], codes[flight.destination_airport_id]
+        if source not in POSITIONS or destination not in POSITIONS or flight.airline_id not in aircraft_by_airline:
+            continue
+        slot = random.Random(flight.flight_number).randrange(17 * 12)  # five-minute steps from 05:00 to 21:55
+        for day in range(DAYS_AHEAD + 1):
+            departure = datetime.combine(now.date() + timedelta(days=day), time(5)) + timedelta(minutes=5 * slot)
+            if departure > now:
+                rows.append(
+                    {
+                        "flight_id": flight.flight_id,
+                        "aircraft_id": aircraft_by_airline[flight.airline_id],
+                        "departure_time": departure,
+                        "arrival_time": departure + _flight_time(source, destination),
+                        "status": "Scheduled",
+                    }
+                )
+    if not rows:
+        return []
+    return db.execute(
+        pg_insert(Schedule)
+        .on_conflict_do_nothing(constraint="uq_schedule_flight_departure")
+        .returning(Schedule.schedule_id, Schedule.flight_id, Schedule.aircraft_id),
+        rows,
+    ).all()
+
+
+def _add_sample_bookings(db: Session, departures: list) -> None:
+    """Sell a few seats on each new departure so the seat maps are not empty."""
+    if not departures:
+        return
+    today = local_now().date()
+    passengers = list(
+        db.scalars(select(Passenger.passenger_id).where(Passenger.email.like(f"%@{SAMPLE_EMAIL_DOMAIN}")))
+    )
+    crew = list(db.scalars(select(Crew.crew_id)))
+    if not passengers:
+        return
+    seats: dict[int, list] = {}
+    for seat in db.execute(select(Seat.seat_id, Seat.aircraft_id, Seat.class_id)):
+        seats.setdefault(seat.aircraft_id, []).append(seat)
+    fares = {(f.flight_id, f.class_id): f for f in db.query(Fare)}
+    used = set(db.scalars(select(Booking.reference)))
+
+    sales = []
+    for departure in departures:
+        cabin = seats[departure.aircraft_id]
+        for seat in random.sample(cabin, random.randint(3, 14)):
+            fare = fares.get((departure.flight_id, seat.class_id))
+            reference = "".join(random.choices(REFERENCE_ALPHABET, k=6))
+            if fare and reference not in used:
+                used.add(reference)
+                sales.append((departure.schedule_id, seat.seat_id, fare, reference))
+
+    booking_ids = db.scalars(
+        insert(Booking).returning(Booking.booking_id, sort_by_parameter_order=True),
+        [
+            {
+                "reference": reference,
+                "passenger_id": random.choice(passengers),
+                "booking_date": today,
+                "status": "Confirmed",
+                "total_price": fare.price,
+            }
+            for _, _, fare, reference in sales
+        ],
+    ).all()
+    db.execute(
+        insert(Ticket),
+        [
+            {
+                "booking_id": booking_id,
+                "schedule_id": schedule_id,
+                "seat_id": seat_id,
+                "fare_id": fare.fare_id,
+                "sequence_number": 1,
+                "layover_minutes": 0,
+                "price": fare.price,
+                "issue_date": today,
+            }
+            for booking_id, (schedule_id, seat_id, fare, _) in zip(booking_ids, sales)
+        ],
+    )
+    if len(crew) >= 4:
+        db.execute(
+            insert(ScheduleCrew),
+            [
+                {"schedule_id": departure.schedule_id, "crew_id": crew_id}
+                for index, departure in enumerate(departures)
+                for crew_id in (crew[(4 * index + n) % len(crew)] for n in range(4))
+            ],
+        )

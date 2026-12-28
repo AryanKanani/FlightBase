@@ -5,7 +5,6 @@ from app.db.session import get_db
 from app.models import Fare
 from app.schemas.fare import FareRead
 
-
 router = APIRouter(prefix="/fares", tags=["Fares"])
 
 
@@ -32,7 +31,7 @@ def list_fares(db: Session = Depends(get_db)) -> list[FareRead]:
     ]
 
 
-@router.get("/{fare_id}", response_model=FareRead, include_in_schema=False)
+@router.get("/{fare_id}", response_model=FareRead)
 def get_fare(fare_id: int, db: Session = Depends(get_db)) -> FareRead:
     fare = (
         db.query(Fare)

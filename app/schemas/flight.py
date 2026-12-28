@@ -1,6 +1,7 @@
-from pydantic import BaseModel, ConfigDict
 from datetime import date
 from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict
 
 
 class FlightRead(BaseModel):
@@ -20,6 +21,7 @@ class FlightSearchRead(BaseModel):
     flight_id: int
     flight_number: str
     airline_name: str
+    aircraft_model: str
     source: str
     destination: str
     travel_date: date

@@ -1,0 +1,26 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: flightbase
+    ports: ["5432:5432"]
+    volumes: ["data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      retries: 20
+  app:
+    image: python:3.13-slim
+    working_dir: /code
+    volumes: [".:/code:ro"]
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/flightbase
+      AUTO_SETUP: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    command: sh -c "pip install -q -r requirements-dev.txt && uvicorn app.main:app --host 0.0.0.0"
+    ports: ["8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+volumes:
+  data:

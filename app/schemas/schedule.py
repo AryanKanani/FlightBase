@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 
 from pydantic import BaseModel
 
@@ -14,3 +15,10 @@ class ScheduleRead(BaseModel):
     departure_time: datetime
     arrival_time: datetime
     status: str
+
+
+class SeatRead(BaseModel):
+    seat_number: str
+    seat_class: str
+    price: Decimal
+    available: bool

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlightBase: book a seat</title>
+<meta name="description" content="FlightBase demo: find a flight, pick a seat and get a boarding pass.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='5' fill='%23ffc40c'/><path d='M27 16c0-1.200-1-2-2.500-2H19L12 5H9.500L13 14H8L6 11H4l1.500 5L4 21h2l2-3h5L9.500 27H12l7-9h5.500c1.500 0 2.500-.8 2.500-2z'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass+Mono&family=Overpass:wght@400;600;800&display=swap">
+<style>
+:root{--sign:#ffc40c;--ink:#1c1c1c;--floor:#e3e7ea;--shell:#fff;--soft:#5a646c;--taken:#c3cad0;--economy:#1d5fa8;--business:#0b7a75;--first:#7a2f63;--stop:#b3261e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--floor);color:var(--ink);font:17px/1.45 Overpass,"Segoe UI",sans-serif}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+.wrap{max-width:1120px;margin:auto;padding:0 24px}
+h1,h2{line-height:1.1;margin:0;font-weight:800;letter-spacing:-.02em}
+h2{font-size:1.45rem}
+.sign{background:var(--sign);padding:36px 0 0}
+.sign h1{font-size:clamp(2.6rem,7vw,4.6rem)}
+.sign p{max-width:56ch;margin:10px 0 28px;font-size:1.1rem}
+.search{background:var(--ink);color:#fff}
+.search form{display:flex;flex-wrap:wrap;gap:16px;align-items:end;padding-block:18px}
+label{display:grid;gap:4px;font-size:.9rem;font-weight:600}
+input,select{height:44px;padding:0 12px;border:2px solid var(--ink);border-radius:4px;background:#fff;color:var(--ink);font-weight:400;font-size:1rem;min-width:0;width:100%}
+.search label{flex:1 1 170px}.search :focus-visible{outline-color:var(--sign)}
+.go{height:44px;padding:0 20px;border:0;border-radius:4px;background:var(--sign);color:var(--ink);font-weight:800;cursor:pointer}
+.go:hover{background:#ffd34d}
+main.wrap{padding-block:32px 48px;display:grid;grid-template-columns:minmax(0,1fr);gap:36px}
+#flights{display:grid;border-top:2px solid var(--ink)}
+.flight{display:grid;grid-template-columns:170px 90px 1fr auto auto;gap:20px;align-items:baseline;padding:13px 14px 10px;border:0;border-bottom:1px solid #b6bfc6;background:none;text-align:left;cursor:pointer}
+.flight:hover{background:#eef1f3}.flight[aria-pressed=true]{background:var(--ink);color:#fff}
+.flight b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+.note{color:var(--soft);margin:6px 0 0}
+.plane-scroll{overflow-x:auto;padding:14px 0 10px;scrollbar-width:thin}
+.plane{display:grid;grid-auto-flow:column;grid-template-rows:repeat(3,25px) 20px repeat(3,25px) 20px;grid-auto-columns:25px;gap:3px;width:max-content;background:var(--shell);padding:20px 26px 8px 92px;border-radius:220px 40px 40px 220px/50% 40px 40px 50%;min-height:250px}
+.seat{border:0;border-radius:4px 7px 7px 4px;padding:0;background:var(--c);cursor:pointer}
+.seat:hover:not(:disabled){box-shadow:0 0 0 3px var(--sign)}
+.seat:disabled{background:var(--taken);cursor:not-allowed}
+.seat[aria-checked=true]{background:var(--sign);box-shadow:0 0 0 3px var(--ink)}
+.row{font-size:.72rem;color:var(--soft);text-align:center;align-self:center;font-variant-numeric:tabular-nums}
+.key{display:flex;flex-wrap:wrap;gap:6px 22px;margin:4px 0 0;padding:0;list-style:none;font-size:.95rem}
+.key li::before{content:"";display:inline-block;width:15px;height:15px;margin-right:7px;border-radius:3px 5px 5px 3px;background:var(--c);vertical-align:-2px}
+.checkout{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px;align-items:start}
+.person{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0 18px}
+.person input,.person select{border-color:#8c979f}
+.actions{display:flex;flex-wrap:wrap;gap:12px}
+.book{background:var(--ink);color:#fff}.book:hover{background:#3a3a3a}
+.plain{height:44px;padding:0 18px;border:2px solid var(--ink);border-radius:4px;background:none;font-weight:600;cursor:pointer}
+.plain:hover{background:#fff}button:disabled{cursor:not-allowed}.actions button:disabled{opacity:.45}
+.pass{display:grid;grid-template-columns:1fr auto;background:#fff;border-radius:10px;overflow:hidden}
+.pass>div{padding:20px 22px}.pass .stub{border-left:3px dotted var(--floor);display:grid;align-content:space-between;gap:12px}
+.pass .route{font-size:2.3rem;font-weight:800;line-height:1.1}.pass dl{display:grid;grid-template-columns:auto 1fr;gap:3px 16px;margin:12px 0 0}
+.pass dt{color:var(--soft)}.pass dd{margin:0;font-weight:600}
+.pass .big{font-size:2.3rem;font-weight:800;line-height:1}.pass.off .route,.pass.off .big{text-decoration:line-through;color:var(--soft)}
+.ref{font:1.15rem "Overpass Mono",monospace}
+.pass.new{animation:print .45s ease-out}@keyframes print{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0)}}
+.error{color:var(--stop);font-weight:600}
+.terms{border-top:2px solid var(--ink);padding-top:18px}.terms h2{font-size:1.1rem}.terms ul{margin:8px 0 0;padding-left:20px;max-width:75ch;color:var(--soft)}
+footer.wrap{padding-bottom:40px;display:flex;flex-wrap:wrap;gap:8px 28px}a{color:inherit;text-underline-offset:3px}
+[hidden]{display:none!important}
+@media(max-width:760px){.wrap{padding:0 16px}.flight{grid-template-columns:1fr auto;gap:2px 16px}.flight b{grid-column:1}.flight .price{grid-row:1;grid-column:2}.flight b{white-space:nowrap}.flight span:nth-of-type(2){grid-column:1/-1;grid-row:3}.flight span:nth-of-type(3){grid-column:2;grid-row:2}.checkout{grid-template-columns:minmax(0,1fr)}.plane{padding-left:72px}}
+@media(max-width:440px){.person{grid-template-columns:1fr}.pass{grid-template-columns:1fr}.pass .stub{border-left:0;border-top:3px dotted var(--floor);grid-template-columns:1fr auto;align-items:end}}
+@media(prefers-reduced-motion:reduce){.pass.new{animation:none}}
+</style>
+</head>
+<body>
+<header class="sign">
+  <div class="wrap"><h1>FlightBase</h1>
+  <p>Find a flight across India, pick your seat and get your boarding pass.</p></div>
+  <div class="search"><form class="wrap" id="search">
+    <label>From<select id="from"></select></label>
+    <label>To<select id="to"></select></label>
+    <label>Date<input id="date" type="date" required></label>
+    <button class="go">Find flights</button>
+  </form></div>
+</header>
+<main class="wrap">
+  <section aria-labelledby="h-flights"><h2 id="h-flights">Flights</h2><p class="note" id="flights-note" role="status">Loading flights…</p><div id="flights"></div></section>
+  <section aria-labelledby="h-seats" id="seats" hidden><h2 id="h-seats">Choose a seat</h2>
+    <div class="plane-scroll"><div class="plane" id="plane" role="radiogroup" aria-labelledby="h-seats"></div></div>
+    <ul class="key" id="key"></ul></section>
+  <section class="checkout" id="checkout" hidden>
+    <form id="book"><h2 id="h-book">Your seat</h2>
+      <div class="person">
+        <label>Name<input id="name" required minlength="2" maxlength="120" autocomplete="off"></label>
+        <label>Email<input id="email" type="email" required autocomplete="off"></label>
+        <label>Phone<input id="phone" required autocomplete="off"></label>
+        <label>Passport number<input id="passport" required pattern="[A-Za-z0-9]{6,12}" title="6 to 12 letters and numbers" autocomplete="off"></label>
+      </div>
+      <div class="actions"><button class="go book" id="do-book">Book</button></div>
+      <p class="note">We filled in a made-up passenger. Please don’t enter real details.</p>
+    </form>
+    <div id="result" aria-live="polite"></div>
+  </section>
+  <section class="terms" aria-labelledby="h-terms"><h2 id="h-terms">Demo terms</h2><ul>
+    <li>A payment gateway is not included. Booking is free and no money is taken.</li>
+    <li>Airlines, flights and prices are made up. A boarding pass from here is not a real ticket.</li>
+    <li>Bookings are deleted within a few days of the flight.</li></ul></section>
+</main>
+<footer class="wrap"><a href="https://github.com/AryanKanani/FlightBase">Source code</a><a href="https://aryankanani.vercel.app">Made by Aryan Kanani</a></footer>
+<script>
+const $ = id => document.getElementById(id), CABINS = {First: '--first', Business: '--business', Economy: '--economy'};
+const rupees = value => '₹' + Number(value).toLocaleString('en-IN', {maximumFractionDigits: 0});
+const state = {flight: null, seat: null};
+let latestSearch = 0;
+
+function make(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children); return node;
+}
+async function api(method, path, body) {
+  let response, data;
+  try {
+    response = await fetch(path, {method, headers: body && {'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
+    data = await response.json().catch(() => null);
+  } catch { response = {ok: false, status: 0}; }
+  if (response.ok) return {ok: true, data};
+  const detail = data?.detail;
+  return {ok: false, status: response.status, message: typeof detail === 'string' ? detail
+    : Array.isArray(detail) ? 'Check the ' + detail[0].loc.at(-1).replaceAll('_', ' ') + '.' : 'The server did not answer. Try again in a moment.'};
+}
+function passenger() {
+  const names = ['Asha Rao', 'Kabir Mehta', 'Ira Sen', 'Dev Nair', 'Meera Shah', 'Rohan Das', 'Tara Iyer', 'Zoya Khan'];
+  const name = names[Math.floor(Math.random() * names.length)], id = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e8).padStart(8, '0');
+  return {passenger_name: name, email: name.split(' ')[0].toLowerCase() + id + '@example.com', phone: '+91 90000 ' + id.slice(3), passport_no: 'D' + id};
+}
+function fillPassenger() {
+  const p = passenger(); $('name').value = p.passenger_name; $('email').value = p.email; $('phone').value = p.phone; $('passport').value = p.passport_no;
+}
+function order(person) {
+  const f = state.flight;
+  return {...person, source: f.source, destination: f.destination, travel_date: f.travel_date, schedule_id: f.schedule_id,
+    seat_class: state.seat.seat_class, seat_number: state.seat.seat_number};
+}
+async function search(event) {
+  event?.preventDefault(); const mine = ++latestSearch;
+  $('seats').hidden = $('checkout').hidden = true; $('flights').replaceChildren(); $('result').replaceChildren();
+  if ($('from').value === $('to').value) { $('flights-note').textContent = 'Choose two different cities.'; return; }
+  $('flights-note').textContent = 'Looking for flights…';
+  const query = new URLSearchParams({source: $('from').value, destination: $('to').value, travel_date: $('date').value});
+  const reply = await api('GET', '/flights/search?' + query); if (mine !== latestSearch) return;
+  if (!reply.ok) { $('flights-note').textContent = reply.message; return; }
+  if (!reply.data.length) { $('flights-note').textContent = 'No flights left on this day. Try a later date.'; return; }
+  $('flights-note').textContent = 'Times are local. Prices are for Economy.';
+  for (const f of reply.data) {
+    const row = make('button', {type: 'button', className: 'flight'}, make('b', {textContent: f.departure_time + ' to ' + f.arrival_time}), make('span', {textContent: f.flight_number}),
+      make('span', {textContent: f.airline_name + ', ' + f.aircraft_model}), make('span', {textContent: f.available_seats + ' seats left'}), make('b', {className: 'price', textContent: rupees(f.price)}));
+    row.setAttribute('aria-pressed', 'false'); row.onclick = () => { $('result').replaceChildren(); choose(f, row); }; $('flights').append(row);
+  }
+  choose(reply.data[0], $('flights').firstChild);
+}
+async function choose(flight, row) {
+  for (const other of $('flights').children) other.setAttribute('aria-pressed', String(other === row));
+  state.flight = flight; await drawSeats();
+}
+async function drawSeats(keep) {
+  const flight = state.flight, reply = await api('GET', `/schedules/${flight.schedule_id}/seats`);
+  if (flight !== state.flight) return;
+  if (!reply.ok) { $('flights-note').textContent = reply.message; return; }
+  const seats = reply.data, prices = {}, plane = $('plane'); plane.replaceChildren();
+  for (const s of seats) {
+    prices[s.seat_class] = s.price;
+    const row = parseInt(s.seat_number), letter = s.seat_number.at(-1), line = {F: 1, E: 2, D: 3, C: 5, B: 6, A: 7}[letter];
+    const b = make('button', {type: 'button', className: 'seat', disabled: !s.available, title: `${s.seat_number}, ${s.seat_class}, ${s.available ? rupees(s.price) : 'taken'}`});
+    b.style.cssText = `grid-column:${row};grid-row:${line};--c:var(${CABINS[s.seat_class]})`;
+    b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', 'false'); b.setAttribute('aria-label', b.title); b.tabIndex = -1;
+    b.dataset.at = row + ',' + line; b.onclick = () => pick(s, b); s.button = b; plane.append(b);
+    if (letter === 'A') { const n = make('span', {className: 'row', textContent: row}); n.setAttribute('aria-hidden', 'true'); n.style.cssText = `grid-column:${row};grid-row:8`; plane.append(n); }
+  }
+  $('key').replaceChildren(...Object.keys(CABINS).filter(c => prices[c]).map(c => { const li = make('li', {textContent: `${c} ${rupees(prices[c])}`}); li.style.setProperty('--c', `var(${CABINS[c]})`); return li; }),
+    (() => { const li = make('li', {textContent: 'Taken'}); li.style.setProperty('--c', 'var(--taken)'); return li; })());
+  $('seats').hidden = $('checkout').hidden = false;
+  const free = seats.filter(s => s.available), first = free.find(s => s.seat_number === keep) || free.find(s => s.seat_class === 'Economy') || free[0];
+  if (first) pick(first, first.button); else { state.seat = null; $('h-book').textContent = 'This flight is full'; $('do-book').disabled = true; }
+}
+function pick(seat, button) {
+  for (const b of $('plane').querySelectorAll('[aria-checked=true]')) { b.setAttribute('aria-checked', 'false'); b.tabIndex = -1; }
+  button.setAttribute('aria-checked', 'true'); button.tabIndex = 0; state.seat = seat;
+  $('h-book').textContent = `Seat ${seat.seat_number}, ${seat.seat_class}, ${rupees(seat.price)}`; $('do-book').textContent = 'Book seat ' + seat.seat_number;
+  $('do-book').disabled = false;
+}
+$('plane').onkeydown = event => {
+  const step = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[event.key]; if (!step || !event.target.dataset.at) return;
+  event.preventDefault(); let [x, y] = event.target.dataset.at.split(',').map(Number);
+  for (let i = 0; i < 40; i++) { x += step[0]; y += step[1]; const next = $('plane').querySelector(`[data-at="${x},${y}"]:not(:disabled)`); if (next) { next.focus(); next.click(); return; } }
+};
+function showPass(b) {
+  const off = b.status === 'Cancelled', pair = (k, v) => [make('dt', {textContent: k}), make('dd', {textContent: v})];
+  const day = new Date(b.travel_date + 'T00:00').toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'});
+  const stub = make('div', {className: 'stub'}, make('div', {}, make('div', {textContent: 'Seat'}), make('div', {className: 'big', textContent: b.seat_number})), make('div', {className: 'ref', textContent: b.reference, title: 'Booking reference'}));
+  const pass = make('div', {className: 'pass new' + (off ? ' off' : '')}, make('div', {}, make('div', {className: 'route', textContent: b.source + ' to ' + b.destination}),
+    make('dl', {}, ...pair('Passenger', b.passenger_name), ...pair('Flight', b.flight_number), ...pair('Leaves', day + ', ' + b.departure_time), ...pair('Fare', rupees(b.ticket_price)))), stub);
+  const after = off ? make('p', {className: 'note', textContent: 'Cancelled. The seat is free again.'}) : make('p', {}, make('button', {type: 'button', className: 'plain', textContent: 'Cancel booking', onclick: e => cancel(b, e.target)}));
+  $('result').replaceChildren(pass, after);
+}
+function showError(message) { $('result').replaceChildren(make('p', {className: 'error', textContent: message})); }
+async function busy(work) {
+  $('do-book').disabled = true;
+  try { await work(); } finally { $('do-book').disabled = !state.seat; }
+}
+$('book').onsubmit = event => { event.preventDefault(); busy(async () => {
+  const reply = await api('POST', '/bookings/book-ticket', order({passenger_name: $('name').value, email: $('email').value, phone: $('phone').value, passport_no: $('passport').value}));
+  if (reply.ok) { showPass(reply.data); fillPassenger(); } else showError(reply.message);
+  if (reply.ok || reply.status === 409) await drawSeats();
+}); };
+async function cancel(booking, button) {
+  button.disabled = true; const reply = await api('PUT', `/bookings/${booking.reference}/cancel`);
+  if (reply.ok) { showPass(reply.data); await drawSeats(booking.seat_number); } else showError(reply.message);
+}
+(async () => {
+  const day = offset => new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Kolkata'}).format(Date.now() + offset * 864e5);
+  $('date').min = day(0); $('date').max = day(10); $('date').value = day(1); fillPassenger(); $('search').onsubmit = search;
+  const reply = await api('GET', '/airports/'); if (!reply.ok) { $('flights-note').textContent = reply.message; return; }
+  for (const id of ['from', 'to']) $(id).append(...reply.data.map(a => make('option', {value: a.iata_code, textContent: `${a.city} (${a.iata_code})`})));
+  $('from').value = 'DEL'; $('to').value = 'BOM'; search();
+})();
+</script>
+</body>
+</html>

@@ -3,8 +3,12 @@ from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
 
-
-engine = create_engine(settings.database_url, future=True)
+engine = create_engine(
+    settings.database_url,
+    pool_pre_ping=True,
+    # Hosted Postgres often sits behind a pooler that cannot keep prepared statements.
+    connect_args={"prepare_threshold": None},
+)
 
 SessionLocal = sessionmaker(
     bind=engine,
