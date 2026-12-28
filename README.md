@@ -2,6 +2,8 @@
 
 A flight booking backend built with FastAPI and PostgreSQL. Search flights, pick a seat, book it, cancel it. The same seat is never sold twice, even when many people ask for it at the same moment.
 
+**[Try the live demo](https://flightbase-nine.vercel.app)** or read the [API documentation](https://flightbase-nine.vercel.app/docs).
+
 ![Finding a flight, picking a seat, getting a boarding pass and cancelling](docs/demo.webp)
 
 [Watch the full video](docs/demo.mp4)
