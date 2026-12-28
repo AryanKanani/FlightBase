@@ -105,3 +105,10 @@ def test_refill_adds_nothing_twice_and_forgets_old_visitors(client, flight, orde
     assert sql(count)[0]["n"] == before
     assert sql("SELECT 1 FROM schedule WHERE schedule_id = :id", id=flight["schedule_id"]) == []
     assert sql("SELECT 1 FROM passenger WHERE email = :email", email=details["email"]) == []
+
+
+def test_sample_flights_are_partly_full(client, sql):
+    flights = sql("SELECT 1 - sum(available_seats) / sum(total_seats) AS fullness FROM flight_availability GROUP BY schedule_id")
+    normal = [row for row in flights if 0 < row["fullness"] < 0.95]
+    assert len(normal) > 0.95 * len(flights)  # other tests empty a few flights
+    assert len({round(row["fullness"], 1) for row in normal}) > 4

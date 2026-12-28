@@ -131,7 +131,7 @@ app/
   schemas/    request and response shapes, with validation
   static/     demo page
 alembic/      database migrations
-tests/        43 tests that run against a real PostgreSQL
+tests/        44 tests that run against a real PostgreSQL
 ```
 
 ## Tests

@@ -22,7 +22,6 @@ from app.models import (
     Aircraft,
     Airline,
     Airport,
-    Booking,
     Crew,
     Fare,
     Flight,
@@ -31,7 +30,6 @@ from app.models import (
     ScheduleCrew,
     Seat,
     SeatClass,
-    Ticket,
 )
 from app.services.bookings import REFERENCE_ALPHABET
 
@@ -224,67 +222,82 @@ def _add_missing_departures(db: Session) -> list:
 
 
 def _add_sample_bookings(db: Session, departures: list) -> None:
-    """Sell a few seats on each new departure so the seat maps are not empty."""
+    """Sell seats on each new departure so the seat maps look lived in.
+
+    PostgreSQL picks the seats itself, which is far quicker than sending every ticket over the network.
+    """
     if not departures:
         return
-    today = local_now().date()
-    passengers = list(
-        db.scalars(select(Passenger.passenger_id).where(Passenger.email.like(f"%@{SAMPLE_EMAIL_DOMAIN}")))
-    )
-    crew = list(db.scalars(select(Crew.crew_id)))
-    if not passengers:
-        return
-    seats: dict[int, list] = {}
-    for seat in db.execute(select(Seat.seat_id, Seat.aircraft_id, Seat.class_id)):
-        seats.setdefault(seat.aircraft_id, []).append(seat)
-    fares = {(f.flight_id, f.class_id): f for f in db.query(Fare)}
-    used = set(db.scalars(select(Booking.reference)))
+    ids = [departure.schedule_id for departure in departures]
+    values = {
+        "ids": ids,
+        "today": local_now().date(),
+        "sample": f"%@{SAMPLE_EMAIL_DOMAIN}",
+        "alphabet": REFERENCE_ALPHABET,
+    }
 
-    sales = []
-    for departure in departures:
-        cabin = seats[departure.aircraft_id]
-        for seat in random.sample(cabin, random.randint(3, 14)):
-            fare = fares.get((departure.flight_id, seat.class_id))
-            reference = "".join(random.choices(REFERENCE_ALPHABET, k=6))
-            if fare and reference not in used:
-                used.add(reference)
-                sales.append((departure.schedule_id, seat.seat_id, fare, reference))
-
-    booking_ids = db.scalars(
-        insert(Booking).returning(Booking.booking_id, sort_by_parameter_order=True),
-        [
-            {
-                "reference": reference,
-                "passenger_id": random.choice(passengers),
-                "booking_date": today,
-                "status": "Confirmed",
-                "total_price": fare.price,
-            }
-            for _, _, fare, reference in sales
-        ],
-    ).all()
+    # How full each flight is varies from 10% to 70%. The dice are rolled in "roll", once per seat.
+    # In a plain WHERE, PostgreSQL would roll once per flight and sell all of its seats or none.
     db.execute(
-        insert(Ticket),
-        [
-            {
-                "booking_id": booking_id,
-                "schedule_id": schedule_id,
-                "seat_id": seat_id,
-                "fare_id": fare.fare_id,
-                "sequence_number": 1,
-                "layover_minutes": 0,
-                "price": fare.price,
-                "issue_date": today,
-            }
-            for booking_id, (schedule_id, seat_id, fare, _) in zip(booking_ids, sales)
-        ],
+        text(
+            """
+            CREATE TEMP TABLE sale ON COMMIT DROP AS
+            WITH departure AS MATERIALIZED (
+                SELECT schedule_id, flight_id, aircraft_id, 0.1 + 0.6 * random() AS fullness
+                FROM schedule WHERE schedule_id = ANY(:ids)
+            ), roll AS MATERIALIZED (
+                SELECT d.schedule_id, d.fullness, seat.seat_id, f.fare_id, f.price,
+                       random() AS sold, random() AS person, floor(random() * 1073741824)::int AS code
+                FROM departure d
+                JOIN seat ON seat.aircraft_id = d.aircraft_id
+                JOIN fare f ON f.flight_id = d.flight_id AND f.class_id = seat.class_id
+            ), picked AS (
+                SELECT schedule_id, seat_id, fare_id, price, person,
+                       substr(:alphabet, 1 + (code & 31), 1) || substr(:alphabet, 1 + ((code >> 5) & 31), 1)
+                       || substr(:alphabet, 1 + ((code >> 10) & 31), 1) || substr(:alphabet, 1 + ((code >> 15) & 31), 1)
+                       || substr(:alphabet, 1 + ((code >> 20) & 31), 1) || substr(:alphabet, 1 + ((code >> 25) & 31), 1)
+                       AS reference
+                FROM roll WHERE sold < fullness
+            ), people AS MATERIALIZED (
+                SELECT array_agg(passenger_id) AS ids FROM passenger WHERE email LIKE :sample
+            )
+            SELECT DISTINCT ON (picked.reference) picked.*,
+                   people.ids[1 + floor(picked.person * cardinality(people.ids))::int] AS passenger_id
+            FROM picked CROSS JOIN people
+            WHERE cardinality(people.ids) > 0
+              AND NOT EXISTS (SELECT 1 FROM booking b WHERE b.reference = picked.reference)
+            """
+        ),
+        values,
     )
+    db.execute(
+        text(
+            """
+            INSERT INTO booking (reference, passenger_id, booking_date, status, total_price)
+            SELECT reference, passenger_id, :today, 'Confirmed', price FROM sale
+            """
+        ),
+        values,
+    )
+    db.execute(
+        text(
+            """
+            INSERT INTO ticket (booking_id, schedule_id, seat_id, fare_id, sequence_number,
+                                layover_minutes, price, issue_date)
+            SELECT b.booking_id, sale.schedule_id, sale.seat_id, sale.fare_id, 1, 0, sale.price, :today
+            FROM sale JOIN booking b USING (reference)
+            """
+        ),
+        values,
+    )
+
+    crew = list(db.scalars(select(Crew.crew_id).order_by(Crew.crew_id)))
     if len(crew) >= 4:
         db.execute(
             insert(ScheduleCrew),
             [
-                {"schedule_id": departure.schedule_id, "crew_id": crew_id}
-                for index, departure in enumerate(departures)
-                for crew_id in (crew[(4 * index + n) % len(crew)] for n in range(4))
+                {"schedule_id": schedule_id, "crew_id": crew[(4 * index + n) % len(crew)]}
+                for index, schedule_id in enumerate(ids)
+                for n in range(4)
             ],
         )
